@@ -27,7 +27,8 @@ Time from launching the installed app to its interface talking to the core. The 
 a fresh install includes one-time work (the webview's first start, creating the local
 database); later starts are the everyday case.
 
-CI run 44877450530 (21 November 2026), GitHub-hosted runners:
+CI run 44877450530 (21 November 2026), GitHub-hosted runners; the Fedora memory is from run
+44879425888, the first to measure it:
 
 | Package                | First start | After a crash | After an upgrade | Memory after start |
 | ---------------------- | ----------- | ------------- | ---------------- | ------------------ |
@@ -39,7 +40,7 @@ CI run 44877450530 (21 November 2026), GitHub-hosted runners:
 | Ubuntu 22.04, AppImage | 1.2 s       | 0.7 s         | 1.2 s            | 457 MB             |
 | Ubuntu 24.04, `.deb`   | 1.1 s       | 0.9 s         | 0.9 s            | 409 MB             |
 | Ubuntu 24.04, AppImage | 1.4 s       | 0.6 s         | 0.9 s            | 450 MB             |
-| Fedora 45, `.rpm`      | 0.5 s       | 0.5 s         | 0.5 s            | (not in this run)  |
+| Fedora 45, `.rpm`      | 0.5 s       | 0.5 s         | 0.5 s            | 435 MB             |
 
 Every start after the first is within the 3-second target. The first start of a fresh install
 is slower on Windows and macOS: WebView2 creates its profile (the MSI's 8.7 s; the NSIS

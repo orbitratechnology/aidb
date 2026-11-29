@@ -3,8 +3,7 @@
 aidb is a local-first desktop app. There is no application server: the Rust core talks directly
 to the user's PostgreSQL database and, if configured, directly to the chosen AI provider.
 
-Sections marked _Planned_ describe agreed design that is not built yet; the task number refers to
-[the implementation plan](./IMPLEMENTATION_PLAN.md).
+Task numbers refer to [the implementation plan](./IMPLEMENTATION_PLAN.md).
 
 ## Processes and trust
 
@@ -62,13 +61,20 @@ docs/                     plan, architecture, security, decisions
 
 Layering, from the IPC edge inward:
 
-| Layer      | Responsibility                                                                                                                                         | Status                                                                  |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `commands` | Deserialize and validate input, call a service, map errors to `AppError`. No business logic.                                                           | Implemented                                                             |
-| `services` | Use cases that coordinate domain rules and adapters (connect, run query, apply approved change).                                                       | `connection_secrets`, `connections`, `sessions`, `settings` implemented |
-| `domain`   | Types and rules with no I/O: connection profiles, database capabilities and limits, policy classification, approvals, plans, migrations.               | Connections, database types, settings implemented; rest _Planned_       |
-| `adapters` | I/O: `local_store` (SQLite), `credentials` (OS keychain), `files` (dialogs), `database` (engine traits) with `postgres` (SQLx); `ai_providers` (HTTP). | Implemented                                                             |
-| `events`   | Typed core-to-UI events and channels (connection status, streaming results, agent progress).                                                           | _Planned_ (with the first emitter)                                      |
+| Layer      | Responsibility                                                                                                                                                                                                                                      |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commands` | Deserialize and validate input, call a service, map errors to `AppError`. No business logic.                                                                                                                                                        |
+| `services` | Use cases that coordinate domain rules and adapters: connections and sessions, catalog, table data, queries and library, data changes and imports, schema diff and migrations, advisor, AI providers and the assistant, approvals, audit, settings. |
+| `domain`   | Types and rules with no I/O: connection profiles and URIs, SQL classification and policy, approvals, data changes, CSV parsing, schema models and diff, migrations, plans and the agent's protocol, export formats.                                 |
+| `adapters` | I/O: `local_store` (SQLite), `credentials` (OS keychain), `files` (dialogs), `database` (engine traits) with `postgres` (SQLx), `ai_providers` (HTTP).                                                                                              |
+
+Data flows from the core to the interface as command results. The one long-running operation
+that reports progress, an assistant task, streams `TaskEvent`s through a Tauri channel passed with
+its command (`ask_assistant`). There is no separate event bus: the interface learns which
+connection is open from `active_sessions`. Nothing announces a dropped database connection: the
+next command that uses it fails with a retryable "unavailable" error, and the session's pool
+opens new connections once the server answers again. The top bar keeps showing the session as
+open in the meantime.
 
 Cross-cutting modules that exist today:
 
@@ -78,7 +84,8 @@ Cross-cutting modules that exist today:
 - **`logging`**: `tracing` to a daily-rotated file (7 kept) in the app log directory, stderr in
   debug builds, `AIDB_LOG` filter override, and a panic hook that logs redacted panics.
 - **`state`**: `AppState` holds resolved directories and the local store (or the reason it could
-  not open); feature state (pools, approval store) is added here as features land.
+  not open), plus the open sessions, the catalog cache, approvals, running assistant tasks,
+  held CSV imports and schema-diff files.
 
 ## Local metadata store
 
@@ -92,9 +99,9 @@ SQLite through SQLx (`src-tauri/src/adapters/local_store/`), schema in
 | `provider_profiles`     | AI provider settings, credential-store ref, last checked features       | `ProviderProfiles`   |
 | `saved_queries`         | User-authored SQL, named; kept until deleted                            | `SavedQueries`       |
 | `query_history`         | Statements run from the editor, redacted, newest 1,000 kept             | `QueryHistory`       |
-| `agent_tasks`           | Task summaries and plans                                                | with task 8.2        |
-| `operation_audit`       | Redacted operation records; append-only (updates rejected by a trigger) | with task 9.3        |
-| `schema_cache_metadata` | Cache freshness per connection; never row data                          | with task 5.1        |
+| `agent_tasks`           | Task summaries and plans                                                | `AgentTasks`         |
+| `operation_audit`       | Redacted operation records; append-only (updates rejected by a trigger) | `AuditLog`           |
+| `schema_cache_metadata` | Cache freshness per connection; never row data                          | `SchemaCache`        |
 | `migration_records`     | Applied migrations: source, script SHA-256, steps run, status, check    | `MigrationRecords`   |
 
 Rules: `STRICT` tables with CHECK constraints mirroring domain limits; WAL journal; foreign keys
@@ -985,6 +992,13 @@ do; Settings › Storage clears the data first.
   navigation, 44px controls on phones), axe's WCAG 2.2 AA rules in light and dark, and keyboard
   use (skip link, visible focus, focus in and out of dialogs, running SQL, the SQL tabs). A
   test fails on an uncaught page error or a command the fixtures do not answer.
+  `writes.spec.ts` and `ask.spec.ts` cover the flows that change data or wait on the core:
+  saving grid edits (refused, rolled back, uncertain, stale preview, production confirmation,
+  declining the approval), applying or declining an assistant's proposal, CSV import and
+  migrations (data-loss acknowledgement, a failure partway), and an assistant task's progress
+  and Stop. Through `window.__core` a test can hold a command, stream progress through its
+  channel, then release or fail it, so it can show that nothing reads as saved, applied or
+  answered before the core says so.
 - **Performance** ([performance](performance.md)): the smoke tests record each package's start
   time (from the app's own log) and memory; `tests/performance.rs` times the core on a database
   with 2,000 tables and a 300,000-row table (PostgreSQL 17 job); `e2e/performance/` times the

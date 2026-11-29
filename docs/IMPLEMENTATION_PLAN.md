@@ -159,6 +159,8 @@ Status legend: `[x]` done · `[~]` in progress · `[ ]` not started
       secret-scanning tests.
 - [x] **12.3 Release readiness.** Performance profiling, user-facing privacy and security docs,
       supported platforms, release checklist.
+- [x] **12.4 End-to-end tests for write and approval flows.** Grid saves, assistant proposals,
+      CSV import, migrations and assistant progress, each shown done only once the core confirms.
 
 ## Version baseline (checked 24 October 2026)
 

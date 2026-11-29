@@ -3,24 +3,43 @@
 // from the contracts fails the tests.
 import type {
   ActiveSession,
+  DataChange,
+  DataChangePreview,
+  DataChangeResult,
+  PendingChange,
+  PlannedChange,
   AppInfo,
   AppSettings,
   CatalogSnapshot,
   ConnectionDetails,
+  ContextPreview,
+  CsvImportDraft,
+  CsvImportPreview,
   DiagnosticsInfo,
   HistoryEntry,
+  MigrationPreview,
+  MigrationResult,
   ObjectDetails,
   ProviderDetails,
   QueryPlan,
   QueryRun,
   SavedQuery,
+  SchemaDiff,
   SqlAnalysis,
   StorageSummary,
+  TaskEvent,
+  TaskOutcome,
   TablePage,
 } from '@aidb/contracts'
 
-/** What state the app starts in. `large` is connected to a big database (performance tests). */
-export type Scenario = 'connected' | 'disconnected' | 'large'
+/**
+ * What state the app starts in. `connected` is a read-only production connection; `writable`
+ * a development connection with writes on; `production-writes` production with writes on (its
+ * changes need the database name typed); `proposal` adds a change the assistant proposed;
+ * `large` is connected to a big database (performance tests).
+ */
+export type Scenario =
+  'connected' | 'disconnected' | 'writable' | 'production-writes' | 'proposal' | 'large'
 
 const CONNECTION = '6f1c2a40-0000-4000-8000-00000000c001'
 const PROVIDER = '6f1c2a40-0000-4000-8000-00000000a001'
@@ -171,7 +190,7 @@ const orders: ObjectDetails = {
       dataType: 'integer',
       nullable: false,
       default: null,
-      identity: null,
+      identity: 'by_default',
       generated: null,
       comment: null,
     },
@@ -415,6 +434,287 @@ function largePage(): TablePage {
   }
 }
 
+/** An approval id as the core issues them. */
+const APPROVAL = '6f1c2a40-0000-4000-8000-0000000000e1'
+
+function statement(change: DataChange): string {
+  const table = `${change.table.schema}.${change.table.name}`
+  if (change.kind === 'insert')
+    return `INSERT INTO ${table} (${change.columns.join(', ')}) VALUES ($1)`
+  if (change.kind === 'update')
+    return `UPDATE ${table} SET ${change.set.map((s, i) => `${s.column} = $${i + 1}`).join(', ')} WHERE id = $${change.set.length + 1}`
+  return `DELETE FROM ${table} WHERE id = $1`
+}
+
+/** The rows a change matches now: the first row of the orders page. */
+function before(): PlannedChange['before'] {
+  const all = page()
+  return { ...all, rows: all.rows.slice(0, 1), hasMore: false }
+}
+
+/** The core's plan for `changes`: one row each, as grid edits address. */
+function preview(changes: DataChange[], production: boolean): DataChangePreview {
+  const planned: PlannedChange[] = changes.map((change) => ({
+    kind: change.kind,
+    table: change.table,
+    statement: statement(change),
+    rows: change.kind === 'insert' ? change.rows.length : 1,
+    before: change.kind === 'insert' ? null : before(),
+    after:
+      change.kind === 'delete'
+        ? null
+        : change.kind === 'insert'
+          ? {
+              columns: change.columns,
+              rows: change.rows,
+              truncatedCells: [],
+              totalRows: change.rows.length,
+            }
+          : {
+              columns: change.set.map((s) => s.column),
+              rows: [change.set.map((s) => s.value)],
+              truncatedCells: [],
+              totalRows: 1,
+            },
+  }))
+  const deletes = changes.some((change) => change.kind === 'delete')
+  return {
+    approvalId: APPROVAL,
+    changes: planned,
+    rows: planned.reduce((sum, change) => sum + change.rows, 0),
+    risk: production || deletes ? 'R3' : 'R2',
+    approval: production ? 'elevated' : 'apply',
+    reasons: production
+      ? ['The connection is labelled production.']
+      : ['Changes rows that match an exact primary key.'],
+    confirmation: production ? 'shop' : null,
+    expiresAt: '2099-01-01T00:00:00Z',
+  }
+}
+
+/** A file picked for import into orders: three new orders. */
+const csvDraft: CsvImportDraft = {
+  importId: '6f1c2a40-0000-4000-8000-0000000000f1',
+  fileName: 'new-orders.csv',
+  options: { encoding: 'utf-8', delimiter: ',', hasHeader: true },
+  columns: ['customer_id', 'total', 'note'],
+  suggested: ['customer_id', 'total', 'note'],
+  sample: [
+    ['11', '19.90', 'First order'],
+    ['12', '5.00', ''],
+    ['13', '42.10', 'Gift'],
+  ],
+  totalRows: 3,
+  warnings: [],
+}
+
+/** The import checked against the table and held for approval. */
+function csvChecked(production: boolean): CsvImportPreview {
+  return {
+    problems: [],
+    ready: {
+      approvalId: '6f1c2a40-0000-4000-8000-0000000000e3',
+      rows: 3,
+      batches: 1,
+      after: {
+        columns: ['customer_id', 'total', 'note'],
+        rows: [
+          ['11', '19.90', 'First order'],
+          ['12', '5.00', null],
+          ['13', '42.10', 'Gift'],
+        ],
+        truncatedCells: [],
+        totalRows: 3,
+      },
+      statement: 'INSERT INTO public.orders (customer_id, total, note) VALUES ($1, $2, $3), …',
+      risk: production ? 'R3' : 'R2',
+      approval: production ? 'elevated' : 'apply',
+      reasons: production
+        ? ['The connection is labelled production.']
+        : ['Adds rows; existing rows are not changed.'],
+      confirmation: production ? 'shop' : null,
+      expiresAt: '2099-01-01T00:00:00Z',
+    },
+  }
+}
+
+/** Comparing `public` with `staging`: staging has a new column, and lost an old table. */
+const schemaDiff: SchemaDiff = {
+  diffId: '6f1c2a40-0000-4000-8000-0000000000d1',
+  source: 'schema staging',
+  target: 'schema public',
+  targetSchema: 'public',
+  summary: {
+    tablesAdded: 0,
+    tablesRemoved: 1,
+    tablesChanged: 1,
+    viewsAdded: 0,
+    viewsRemoved: 0,
+    viewsChanged: 0,
+  },
+  steps: [
+    {
+      summary: 'Add column orders.gift_note',
+      action: 'add',
+      object: 'public.orders',
+      sql: 'ALTER TABLE orders ADD COLUMN gift_note text;',
+      transactional: true,
+      risk: 'R2',
+      notes: [],
+    },
+    {
+      summary: 'Remove table old_orders',
+      action: 'remove',
+      object: 'public.old_orders',
+      sql: 'DROP TABLE old_orders;',
+      transactional: true,
+      risk: 'R4',
+      notes: [{ kind: 'data_loss', text: 'Deletes the table and all its rows.' }],
+    },
+  ],
+  script:
+    'BEGIN;\nSET LOCAL search_path = public;\nALTER TABLE orders ADD COLUMN gift_note text;\nDROP TABLE old_orders;\nCOMMIT;\n',
+  notes: [],
+  risk: 'R4',
+}
+
+function migrationPreview(production: boolean): MigrationPreview {
+  return {
+    approvalId: '6f1c2a40-0000-4000-8000-0000000000e4',
+    diffId: schemaDiff.diffId,
+    steps: 2,
+    dataLoss: ['Remove table old_orders: deletes the table and all its rows.'],
+    outsideTransaction: 0,
+    risk: 'R4',
+    approval: 'elevated',
+    reasons: [
+      'Step 2 drops a table.',
+      ...(production ? ['The connection is labelled production.'] : []),
+    ],
+    confirmation: 'shop',
+    expiresAt: '2099-01-01T00:00:00Z',
+  }
+}
+
+const migrationResult: MigrationResult = {
+  recordId: '6f1c2a40-0000-4000-8000-0000000000c9',
+  status: 'succeeded',
+  appliedSteps: 2,
+  totalSteps: 2,
+  failedStep: null,
+  verification: 'passed',
+  remaining: 0,
+  message: 'Applied 2 steps. Comparing again found no differences.',
+}
+
+const TASK = '6f1c2a40-0000-4000-8000-0000000000a9'
+const QUESTION_SQL = 'SELECT count(*) AS orders FROM public.orders'
+const ANSWER = `There are 200,000 orders.\n\n\`\`\`sql\n${QUESTION_SQL}\n\`\`\``
+
+const contextPreview: ContextPreview = {
+  provider: { name: 'Local model', model: 'qwen2.5', hosted: false },
+  items: [
+    {
+      kind: 'question',
+      label: 'Your question',
+      includedChars: 26,
+      totalChars: 26,
+      truncated: false,
+      containsDataValues: false,
+    },
+    {
+      kind: 'schema_overview',
+      label: 'Schema overview: 5 tables and views',
+      includedChars: 640,
+      totalChars: 640,
+      truncated: false,
+      containsDataValues: false,
+    },
+  ],
+  estimatedTokens: 420,
+  budgetTokens: 32000,
+  dataAllowed: true,
+}
+
+const countStep = {
+  tool: 'run_read_query' as const,
+  summary: 'Count the orders',
+  input: { sql: QUESTION_SQL },
+  risk: 'R1' as const,
+}
+
+/** What the assistant reports while it works, in order: one query, then the answer. */
+export const taskEvents: TaskEvent[] = [
+  { event: 'started', taskId: TASK, items: contextPreview.items },
+  { event: 'round_started', round: 1 },
+  { event: 'step_started', index: 0, step: { ...countStep, status: 'running', outcome: null } },
+  {
+    event: 'step_finished',
+    index: 0,
+    step: { ...countStep, status: 'succeeded', outcome: '1 row' },
+  },
+  { event: 'round_started', round: 2 },
+  { event: 'text', text: ANSWER },
+]
+
+export const taskOutcome: TaskOutcome = {
+  taskId: TASK,
+  status: 'succeeded',
+  answer: ANSWER,
+  notice: null,
+  plan: {
+    risk: 'R1',
+    requiredApproval: 'none',
+    version: 1,
+    toolsVersion: 1,
+    taskId: TASK,
+    target: {
+      connectionId: CONNECTION,
+      database: 'shop',
+      environment: 'production',
+      readOnly: true,
+    },
+    intent: 'Count the orders',
+    assumptions: ['“Orders” means the rows of public.orders.'],
+    steps: [{ ...countStep, status: 'succeeded', outcome: '1 row' }],
+    // The checks the core runs on what succeeded.
+    verification: [
+      { description: 'The assistant gave an answer.', status: 'passed', summary: null },
+      {
+        description: 'The last query it relied on ran successfully.',
+        status: 'passed',
+        summary: '1 row',
+      },
+      { description: 'Every result it saw was complete.', status: 'passed', summary: null },
+    ],
+  },
+  proposal: null,
+}
+
+/** Delivers messages through a Tauri channel the app passed, as the core does. */
+export function send(channel: unknown, messages: unknown[], from = 0): number {
+  const id = (channel as { id: number }).id
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void }
+    }
+  ).__TAURI_INTERNALS__
+  messages.forEach((message, offset) =>
+    internals.runCallback(id, { index: from + offset, message }),
+  )
+  return from + messages.length
+}
+
+/** A change the assistant proposed: a note on order 1. */
+const proposedChanges: DataChange[] = [
+  {
+    kind: 'update',
+    table: { schema: 'public', name: 'orders' },
+    set: [{ column: 'note', value: 'Call before delivery' }],
+    filters: [{ column: 'id', operator: 'equals', value: '1' }],
+  },
+]
+
 const appInfo: AppInfo = { name: 'aidb', version: '0.1.0', platform: 'linux' }
 
 type Args = Record<string, unknown> | undefined
@@ -426,14 +726,36 @@ export function handler(
 ): (command: string, args: Args) => unknown {
   const connected = scenario !== 'disconnected'
   const large = scenario === 'large'
+  const production = scenario !== 'writable'
+  const writes = ['writable', 'production-writes', 'proposal'].includes(scenario)
+  const profile: ConnectionDetails = {
+    ...connection,
+    environment: production ? 'production' : 'development',
+    readOnly: !writes,
+  }
+  const active: ActiveSession = { ...session, server: { ...session.server, readOnly: !writes } }
+  // Changes held for approval, as the core keeps them until applied or declined.
+  let pending: PendingChange[] =
+    scenario === 'proposal'
+      ? [
+          {
+            connectionId: CONNECTION,
+            actor: 'agent',
+            preview: preview(proposedChanges, true),
+            changes: proposedChanges,
+          },
+        ]
+      : []
+  // Rows the last plan would write: what applying it reports.
+  let planned = 0
   const settings: AppSettings = { ...appSettings, appearance: { theme } }
   const answers: Record<string, (args: Args) => unknown> = {
     app_info: () => appInfo,
     diagnostics: () => diagnostics,
     get_settings: () => settings,
     storage_summary: () => storage,
-    list_connections: () => [connection],
-    active_sessions: () => (connected ? [session] : []),
+    list_connections: () => [profile],
+    active_sessions: () => (connected ? [active] : []),
     list_providers: () => [provider],
     catalog_overview: () => (large ? largeCatalog : catalog),
     refresh_catalog: () => (large ? largeCatalog : catalog),
@@ -444,7 +766,40 @@ export function handler(
     explain_query: () => plan,
     list_query_history: () => history,
     list_saved_queries: () => saved,
-    list_pending_changes: () => [],
+    list_pending_changes: () => pending,
+    preview_data_change: (args) => {
+      const latest = preview((args?.changes ?? []) as DataChange[], production)
+      planned = latest.rows
+      return latest
+    },
+    apply_data_change: (args): DataChangeResult => {
+      const held = pending.find((change) => change.preview.approvalId === args?.approvalId)
+      pending = pending.filter((change) => change !== held)
+      const rows = held?.preview.rows ?? planned
+      return { status: 'applied', rowsAffected: rows, message: null }
+    },
+    preview_assistant_context: () => contextPreview,
+    ask_assistant: (args) => {
+      send(args?.onEvent, taskEvents)
+      return taskOutcome
+    },
+    cancel_assistant_task: () => true,
+    compare_schemas: () => schemaDiff,
+    prepare_migration: () => migrationPreview(production),
+    apply_migration: () => migrationResult,
+    cancel_migration: () => null,
+    open_csv_import: () => csvDraft,
+    reread_csv_import: () => csvDraft,
+    preview_csv_import: () => {
+      const checked = csvChecked(production)
+      planned = checked.ready?.rows ?? 0
+      return checked
+    },
+    close_csv_import: () => null,
+    cancel_data_change: (args) => {
+      pending = pending.filter((change) => change.preview.approvalId !== args?.approvalId)
+      return null
+    },
     list_audit_events: () => [],
     list_migration_records: () => [],
     cancel_operation: () => true,

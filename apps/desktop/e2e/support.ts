@@ -1,4 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
+import type { Scenario } from './harness/core'
+import type { Behavior, CoreControl } from './harness/main'
 import { test as base, expect, type Page } from '@playwright/test'
 
 /**
@@ -44,7 +46,7 @@ export const ROUTES = [
   '/settings/diagnostics',
 ] as const
 
-type Options = { scenario?: 'connected' | 'disconnected' | 'large'; theme?: 'light' | 'dark' }
+type Options = { scenario?: Scenario; theme?: 'light' | 'dark' }
 
 /** Opens a screen of the app running on the fixture core, and waits for it to settle. */
 export async function open(page: Page, route: string, options: Options = {}): Promise<void> {
@@ -60,6 +62,70 @@ export async function open(page: Page, route: string, options: Options = {}): Pr
   // Lazy screens and their queries: wait until nothing is loading.
   await page.waitForLoadState('networkidle')
   await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0)
+}
+
+type CoreWindow = { __core: CoreControl }
+
+/** Makes every later call of `command` wait, fail or answer with a given value. */
+export async function script(page: Page, command: string, behavior: Behavior): Promise<void> {
+  await page.evaluate(
+    ([command, behavior]) => {
+      ;(window as unknown as CoreWindow).__core.scripts[command] = behavior
+    },
+    [command, behavior] as const,
+  )
+}
+
+/** Waits until a held call of `command` arrives, then answers it (usually, or with `value`). */
+export async function release(page: Page, command: string, value?: unknown): Promise<void> {
+  await expect
+    .poll(() => page.evaluate((c) => c in (window as unknown as CoreWindow).__core.held, command))
+    .toBe(true)
+  await page.evaluate(
+    ([command, value]) => (window as unknown as CoreWindow).__core.held[command]?.release(value),
+    [command, value] as const,
+  )
+}
+
+/** Waits until a held call of `command` arrives, then sends `messages` through its channel. */
+export async function emit(page: Page, command: string, messages: unknown[]): Promise<void> {
+  await expect
+    .poll(() => page.evaluate((c) => c in (window as unknown as CoreWindow).__core.held, command))
+    .toBe(true)
+  await page.evaluate(
+    ([command, messages]) => {
+      const held = (window as unknown as CoreWindow).__core.held[command]
+      for (const message of messages) held?.emit(message)
+    },
+    [command, messages] as const,
+  )
+}
+
+/** Waits until a held call of `command` arrives, then fails it with a core error. */
+export async function failHeld(page: Page, command: string, message: string): Promise<void> {
+  await expect
+    .poll(() => page.evaluate((c) => c in (window as unknown as CoreWindow).__core.held, command))
+    .toBe(true)
+  await page.evaluate(
+    ([command, message]) =>
+      (window as unknown as CoreWindow).__core.held[command]?.fail({
+        code: 'conflict',
+        message,
+        retryable: false,
+      }),
+    [command, message] as const,
+  )
+}
+
+/** The arguments of every call of `command` so far. */
+export async function calls(page: Page, command: string): Promise<Array<Record<string, unknown>>> {
+  return page.evaluate(
+    (command) =>
+      (window as unknown as CoreWindow).__core.calls
+        .filter((call) => call.command === command)
+        .map((call) => call.args),
+    command,
+  )
 }
 
 /** Commands the app sent that the fixture core does not answer. */

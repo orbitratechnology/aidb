@@ -419,8 +419,9 @@ jobs:
     name: ${{ matrix.runner }} smoke test
     needs: bundle
     # The Linux packages are tested even if another platform's packaging failed; a missing
-    # artifact still fails the job.
-    if: ${{ !cancelled() }}
+    # artifact still fails the job. Not when packaging was skipped (pull_request runs for
+    # branches in this repository).
+    if: ${{ !cancelled() && needs.bundle.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -468,7 +469,7 @@ jobs:
   smoke-fedora:
     name: Fedora smoke test
     needs: bundle
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.bundle.result != 'skipped' }}
     runs-on: ubuntu-latest
     container:
       image: fedora:45

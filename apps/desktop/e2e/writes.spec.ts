@@ -245,13 +245,24 @@ test.describe('a change the assistant proposed', () => {
     ])
   })
 
-  test('can be declined, and nothing is written', async ({ page }) => {
+  test('can be declined once the core confirms, and nothing is written', async ({ page }) => {
     await open(page, '/changes', { scenario: 'proposal' })
+    await script(page, 'cancel_data_change', { kind: 'hold' })
     const card = page.getByRole('listitem').filter({ hasText: 'Change proposed by the assistant' })
     await card.getByRole('button', { name: 'Review' }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Decline' }).click()
 
+    // Still deciding: the review stays open and nothing reads as declined.
+    await expect(page.getByRole('dialog').getByRole('button', { name: 'Decline' })).toBeDisabled()
+    await expect(page.getByText('Declined. Nothing was written.')).toHaveCount(0)
+
+    await release(page, 'cancel_data_change')
     await expect(page.getByRole('dialog')).toBeHidden()
+    await expect(
+      page
+        .getByRole('region', { name: /Notifications/ })
+        .getByText('Declined. Nothing was written.'),
+    ).toBeVisible()
     await expect(page.getByText('Nothing waits for review')).toBeVisible()
     await expect(card).toHaveCount(0)
     expect(await calls(page, 'cancel_data_change')).toEqual([

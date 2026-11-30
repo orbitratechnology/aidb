@@ -99,6 +99,7 @@ export function PendingChangeCard({ change }: { change: PendingChange }) {
         onReload={() => refresh(change)}
         onDeclined={() => {
           setDecision({ status: 'declined' })
+          toast('Declined. Nothing was written.')
           refresh(change)
         }}
       />
